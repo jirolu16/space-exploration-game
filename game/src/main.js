@@ -1,7 +1,8 @@
-// Boot and the one loop: input is read every frame, the world advances
+// Boot and the one loop: input is read every frame, the world moves
 // in fixed 1/60 s steps (several in a slow frame, none in a fast one),
-// and the renderer paints what is there. The game moves between four
-// screens: title, play, paused and the expedition report.
+// and the renderer paints what is there, with the HUD over it. The
+// game moves between four screens: title, play, paused and the
+// expedition report.
 //
 // ?seed=N fixes the sky. ?shot=map|flight|discovery|report (with
 // &seed=N) stages that scene instead of running the loop, paints it
@@ -18,7 +19,9 @@ import {
 } from './world.js';
 import { ACTION_CONFIRM, ACTION_PAUSE, ACTION_WARP, createInput } from './input.js';
 import { createAudio } from './audio.js';
+import { createEffects } from './effects.js';
 import { createRenderer, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_REPORT, SCREEN_TITLE } from './render.js';
+import { createHud } from './hud.js';
 import { stageShot } from './shots.js';
 
 /** The longest frame the loop catches up on; a longer stall is dropped. */
@@ -33,7 +36,9 @@ const canvas = document.getElementById('game');
 const status = document.getElementById('status');
 const random = createRandom(seed);
 const world = createWorld(random);
-const renderer = createRenderer(canvas, random);
+const effects = createEffects();
+const renderer = createRenderer(canvas, random, effects);
+const hud = createHud();
 const audio = createAudio();
 // Test hook: play-tests read fuel, discoveries and ship position here.
 window.__atlas = world;
@@ -43,6 +48,7 @@ function runShot(name) {
   let painted = 0;
   function paint() {
     renderer.draw(world.state, scene.screen, 1.2);
+    hud.draw(renderer.ctx, world.state, scene.screen, 1.2);
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -110,7 +116,7 @@ function runGame() {
       const events = world.warp();
       if (events & EVENT_WARPED) {
         audio.warp();
-        announce(`Warped to the next system.`);
+        announce('Warped to the next system.');
       }
     }
     // A click on a planet sets it as the nav target.
@@ -118,6 +124,7 @@ function runGame() {
     if (click && screen === SCREEN_PLAY) {
       let picked = null;
       for (const site of world.state.sites) {
+        if (site.hidden) continue;
         const d = Math.hypot(site.x - click.x, site.y - click.y);
         if (d <= site.radius + 34 && (!picked || d < picked.d)) picked = { site, d };
       }
@@ -134,7 +141,12 @@ function runGame() {
       return;
     }
     const events = world.step(STEP, input.direction());
-    if (events & EVENT_DISCOVERY) audio.discovery();
+    if (world.state.ship.thrusting) effects.thrust(world.state.ship);
+    if (events & EVENT_DISCOVERY) {
+      audio.discovery();
+      const site = world.state.sites.find((s) => s.justFound > 2.9 && s.scanned);
+      if (site) effects.burst(site.x, site.y, site.color);
+    }
     if (events & EVENT_FUEL_LOW) announce('Fuel low. A discovery salvages fuel.');
     if (events & EVENT_COMPLETE) endGame(true);
     else if (events & EVENT_STRANDED) {
@@ -145,7 +157,8 @@ function runGame() {
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const dt = Math.min((now - last) / 1000, MAX_FRAME);
+    accumulator += dt;
     last = now;
     handleActions();
     if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
@@ -156,7 +169,10 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(world.state, screen, now / 1000);
+    const t = now / 1000;
+    effects.update(dt);
+    renderer.draw(world.state, screen, t);
+    hud.draw(renderer.ctx, world.state, screen, t);
   }
 
   document.addEventListener('visibilitychange', () => {
